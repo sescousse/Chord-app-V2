@@ -16,6 +16,10 @@ type AuthContextValue = {
   // même pendant une connexion/déconnexion en cours (ça, c'est aux écrans
   // SignIn/SignUp/Profil de le gérer avec leur propre état de soumission).
   isLoading: boolean;
+  // TEMPORAIRE (tests sans compte) — à retirer : voir enterGuestMode plus bas.
+  isGuest: boolean;
+  enterGuestMode: () => void;
+  exitGuestMode: () => void;
 };
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -35,6 +39,13 @@ export function AuthProvider({ children }: AuthProviderProps) {
   // fois, on ne sait pas encore si l'utilisateur est connecté ou non — voir
   // l'aiguillage dans App.tsx, qui affiche un spinner tant que c'est vrai.
   const [isLoading, setIsLoading] = useState(true);
+  // TEMPORAIRE — MODE INVITÉ pour tester l'app sans compte Supabase. Simple
+  // drapeau en mémoire (jamais persisté : disparaît à chaque relance) qui
+  // laisse App.tsx afficher AppStack alors que `user` reste null. Tout le
+  // code dépendant de l'utilisateur gère déjà `user === null` (pas de
+  // chargement de profil/quêtes/succès, pas d'écriture en base).
+  // À SUPPRIMER avec le bouton de SignInScreen et la condition de App.tsx.
+  const [isGuest, setIsGuest] = useState(false);
 
   useEffect(() => {
     // Évite d'appeler setState après démontage (ex: si l'app se ferme pendant
@@ -67,6 +78,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
     } = supabase.auth.onAuthStateChange((_event, newSession) => {
       if (!isMounted) return;
       setSession(newSession);
+      // Déconnexion → on sort aussi du mode invité (TEMPORAIRE).
+      if (!newSession) setIsGuest(false);
     });
 
     return () => {
@@ -81,6 +94,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
     // peuvent alors jamais désynchroniser accidentellement l'un de l'autre.
     user: session?.user ?? null,
     isLoading,
+    isGuest,
+    enterGuestMode: () => setIsGuest(true),
+    exitGuestMode: () => setIsGuest(false),
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

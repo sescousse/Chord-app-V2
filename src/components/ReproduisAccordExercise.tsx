@@ -16,9 +16,18 @@
 //      cible — peu importe l'ordre ou l'octave (comparaison par chroma, voir
 //      isChordMatch). Succès → feedback bref → accord suivant, "à ton
 //      rythme" (aucun chrono).
-//    - modePiano 'personnel' : pas de clavier, pas de validation (aucune
-//      détection audio dans cette app — décision assumée) : juste l'accord
-//      affiché et un bouton "Suivant" qui en tire un nouveau au hasard.
+//    - modePiano 'personnel' : pas de clavier. La détection micro (voir
+//      useChordMicDetector, PARTAGÉ avec ChordDetectionTestScreen.tsx — même
+//      logique, pas de duplication) tourne en continu pendant cette étape ;
+//      quand l'accord détecté correspond à l'accord attendu (comparaison
+//      structurée fondamentale+qualité, voir detectedChordMatchesTarget —
+//      JAMAIS un comparateur de texte affiché) ET que cette correspondance
+//      est déjà STABLE (le hook applique lui-même CHORD_STABILITY_POLLS
+//      avant de mettre à jour son résultat — aucune 2e vérification de
+//      stabilité nécessaire ici), même mécanisme de succès que le clavier
+//      (feedback bref puis accord suivant automatique). Un bouton "Passer"
+//      reste TOUJOURS accessible : le passage auto est un confort, jamais la
+//      seule issue (un raté de détection ne doit jamais bloquer).
 //
 // DEUX RÉGLAGES, tous deux modifiables SANS quitter l'exercice, visibles à
 // l'étape 2 (les deux modes) — voir leur JSX plus bas :
@@ -37,8 +46,10 @@ import { Note } from 'tonal';
 
 import { theme } from '../theme';
 import { InteractivePiano } from './InteractivePiano';
+import { ChordDisplayPiano } from './ChordDisplayPiano';
 import { Dropdown, MODES, TONIQUES } from './ChoisirGammeContent';
 import { genererAccordsDiatoniques, type AccordDiatoniqueGamme } from '../lib/harmonyAnalysis';
+import { useChordMicDetector, type RecognizedChord } from '../hooks/useChordMicDetector';
 
 export type ReproduisAccordExerciseProps = {
   // Ex: "Ré", "Do#/Réb" — même format que TONIQUES dans
@@ -136,6 +147,52 @@ function isChordMatch(tappedNotes: string[], targetNoteClasses: readonly string[
   return true;
 }
 
+// Octave de départ pour l'affichage de l'accord cible sur ChordDisplayPiano
+// — même convention que BASE_OCTAVE dans ce composant (do central = C4).
+const OCTAVE_DE_BASE_AFFICHAGE = 4;
+
+// Convertit des classes de notes SANS octave (ex: ["D","F","A"], voir
+// AccordDiatoniqueGamme.classesDeNotes) en notes AVEC octave, en position
+// ASCENDANTE fermée (chaque note strictement plus haute que la précédente) —
+// c'est le format attendu par ChordDisplayPiano ("notes", voir son
+// commentaire). Part de OCTAVE_DE_BASE_AFFICHAGE pour la première classe,
+// puis monte d'une octave à chaque fois que la classe suivante ne serait pas
+// plus haute que la précédente (ex: ["A","C","E"] → A4, C5, E5).
+function assignAscendingOctaves(pitchClasses: readonly string[], baseOctave: number): string[] {
+  const notesWithOctave: string[] = [];
+  let currentOctave = baseOctave;
+  let previousMidi: number | null = null;
+
+  for (const pitchClass of pitchClasses) {
+    let midi = Note.midi(`${pitchClass}${currentOctave}`);
+    while (midi !== null && previousMidi !== null && midi <= previousMidi) {
+      currentOctave += 1;
+      midi = Note.midi(`${pitchClass}${currentOctave}`);
+    }
+    notesWithOctave.push(`${pitchClass}${currentOctave}`);
+    previousMidi = midi;
+  }
+
+  return notesWithOctave;
+}
+
+// Compare un accord détecté (au micro, voir useChordMicDetector) à l'accord
+// ATTENDU — sur les DONNÉES STRUCTURÉES (fondamentale en chroma + qualité de
+// base), JAMAIS sur le texte affiché (fragile : formats/espacements). Règle
+// "qualité de BASE" : une 7e majeure détectée satisfait une cible "Major"
+// (même triade de base, la 7e ne change rien à ça) — dans l'autre sens, une
+// cible mineure/diminuée exige une correspondance EXACTE (aucune 7e n'est
+// générée par l'exercice pour ces qualités, voir genererAccordsDiatoniques,
+// donc pas de tolérance équivalente à prévoir pour elles).
+function detectedChordMatchesTarget(detected: RecognizedChord, target: AccordDiatoniqueGamme): boolean {
+  const targetRootChroma = Note.chroma(target.classesDeNotes[0]);
+  if (detected.rootChroma !== targetRootChroma) return false;
+
+  if (detected.quality === target.qualite) return true;
+  if (target.qualite === 'Major' && detected.quality === 'MajorSeventh') return true;
+  return false;
+}
+
 export function ReproduisAccordExercise({ tonique, mode, onQuit }: ReproduisAccordExerciseProps) {
   // null = étape 1 ("As-tu ton piano ?") pas encore répondue — voir le
   // rendu plus bas, qui bascule sur cette seule valeur.
@@ -214,6 +271,14 @@ export function ReproduisAccordExercise({ tonique, mode, onQuit }: ReproduisAcco
 
   const currentAccord = accordsFiltres[currentIndex] ?? null;
 
+  // Notes de l'accord cible, converties avec octave pour ChordDisplayPiano —
+  // recalculé seulement quand l'accord affiché change (pas à chaque
+  // re-render, ex: à chaque tap sur le clavier en mode 'app').
+  const notesAffichageAccord = useMemo(
+    () => (currentAccord ? assignAscendingOctaves(currentAccord.classesDeNotes, OCTAVE_DE_BASE_AFFICHAGE) : []),
+    [currentAccord],
+  );
+
   const goToNextAccord = () => {
     setCurrentIndex((previous) => pickRandomIndex(accordsFiltres.length, previous));
     setRecentTaps([]);
@@ -238,11 +303,64 @@ export function ReproduisAccordExercise({ tonique, mode, onQuit }: ReproduisAcco
     }
   };
 
+  // Détection micro — PARTAGÉE avec ChordDetectionTestScreen.tsx (voir
+  // useChordMicDetector, aucune logique dupliquée ici). Le hook gère lui
+  // -même son propre cleanup au démontage ; on démarre/arrête explicitement
+  // ici seulement pour le faire coïncider avec modePiano === 'personnel'
+  // (voir l'effet plus bas), et pour couper immédiatement au clic sur
+  // "Quitter" (handleQuitter) sans dépendre du délai de démontage de la
+  // navigation.
+  const {
+    recognizedChord,
+    errorMessage: micErrorMessage,
+    startListening: startMicListening,
+    stopListening: stopMicListening,
+  } = useChordMicDetector();
+
+  // Démarre le micro UNE FOIS que modePiano passe à 'personnel', l'arrête
+  // si on quitte ce mode ou si le composant est démonté — écrit de façon
+  // générique (pas juste "au montage") pour rester correct même si une
+  // brique future permettait de changer de mode piano en cours de route.
+  useEffect(() => {
+    if (modePiano !== 'personnel') return;
+    startMicListening();
+    return () => stopMicListening();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modePiano]);
+
+  // Succès par DÉTECTION MICRO (mode 'personnel') — même mécanisme de
+  // succès que le clavier (isSuccess + minuteur + goToNextAccord), voir
+  // handleNotePlayed. Ne réagit qu'aux CHANGEMENTS de recognizedChord (déjà
+  // "collant"/stable, voir useChordMicDetector — aucune 2e vérification de
+  // stabilité nécessaire ici) : comparaison structurée via
+  // detectedChordMatchesTarget, jamais sur le texte affiché.
+  useEffect(() => {
+    if (modePiano !== 'personnel') return;
+    if (!currentAccord || isSuccess) return;
+    if (!recognizedChord) return;
+
+    if (detectedChordMatchesTarget(recognizedChord, currentAccord)) {
+      setIsSuccess(true);
+      successTimeoutRef.current = setTimeout(() => {
+        setIsSuccess(false);
+        goToNextAccord();
+      }, DELAI_FEEDBACK_SUCCES_MS);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recognizedChord, modePiano, currentAccord, isSuccess]);
+
+  // Coupe le micro AVANT de rendre la main à l'appelant (voir onQuit) —
+  // n'attend pas le démontage, qui peut être retardé selon la navigation.
+  const handleQuitter = () => {
+    stopMicListening();
+    onQuit();
+  };
+
   // Étape 1 : question préalable, tant que modePiano n'est pas choisi.
   if (modePiano === null) {
     return (
       <View style={styles.wrapper}>
-        <Pressable style={styles.quitButton} onPress={onQuit}>
+        <Pressable style={styles.quitButton} onPress={handleQuitter}>
           <Text style={styles.quitButtonLabel}>← Quitter</Text>
         </Pressable>
 
@@ -268,7 +386,7 @@ export function ReproduisAccordExercise({ tonique, mode, onQuit }: ReproduisAcco
     // afficher.
     return (
       <View style={styles.wrapper}>
-        <Pressable style={styles.quitButton} onPress={onQuit}>
+        <Pressable style={styles.quitButton} onPress={handleQuitter}>
           <Text style={styles.quitButtonLabel}>← Quitter</Text>
         </Pressable>
         <Text style={theme.text.subtitle}>Impossible de générer les accords de cette gamme.</Text>
@@ -282,7 +400,7 @@ export function ReproduisAccordExercise({ tonique, mode, onQuit }: ReproduisAcco
   // de ce type" plus bas, en changeant l'un ou l'autre réglage.
   return (
     <View style={styles.wrapper}>
-      <Pressable style={styles.quitButton} onPress={onQuit}>
+      <Pressable style={styles.quitButton} onPress={handleQuitter}>
         <Text style={styles.quitButtonLabel}>← Quitter</Text>
       </Pressable>
 
@@ -347,6 +465,14 @@ export function ReproduisAccordExercise({ tonique, mode, onQuit }: ReproduisAcco
       {currentAccord ? (
         <>
           <View style={styles.chordBlock}>
+            {/* Libellé "à jouer" — voir le commentaire en tête de
+                ChordDisplayPiano.tsx : distingue ce piano d'AFFICHAGE (cible)
+                du clavier INTERACTIF de saisie affiché juste en dessous en
+                mode 'app', pour qu'un même écran montrant les deux à la fois
+                ne les confonde jamais (renforcé aussi par une taille plus
+                petite et une couleur de surbrillance différente). */}
+            <Text style={styles.chordCaption}>Accord à jouer</Text>
+            <ChordDisplayPiano notes={notesAffichageAccord} />
             <Text style={styles.chordLabel}>{currentAccord.qualiteEnClair}</Text>
           </View>
 
@@ -360,10 +486,19 @@ export function ReproduisAccordExercise({ tonique, mode, onQuit }: ReproduisAcco
           ) : (
             <>
               <Text style={styles.instructionText}>
-                Joue cet accord sur ton piano, à ton rythme, puis passe au suivant.
+                Joue cet accord sur ton piano, à ton rythme — la détection passe au
+                suivant automatiquement.
               </Text>
-              <Pressable style={styles.nextButton} onPress={goToNextAccord}>
-                <Text style={styles.nextButtonLabel}>Suivant</Text>
+              <Text style={styles.feedbackText}>
+                {isSuccess ? '✅ Bravo !' : recognizedChord ? `Entendu : ${recognizedChord.label}` : 'En écoute…'}
+              </Text>
+              {micErrorMessage && <Text style={styles.errorText}>{micErrorMessage}</Text>}
+              {/* Filet anti-blocage (obligatoire, voir le commentaire en haut
+                  de fichier) : un raté de détection ne doit JAMAIS bloquer —
+                  ce bouton reste TOUJOURS disponible, le passage auto n'est
+                  qu'un confort. */}
+              <Pressable style={styles.skipButton} onPress={goToNextAccord}>
+                <Text style={styles.skipButtonLabel}>Passer</Text>
               </Pressable>
             </>
           )}
@@ -467,9 +602,17 @@ const styles = StyleSheet.create({
   chordBlock: {
     width: '100%',
     alignItems: 'center',
+    gap: theme.spacing.sm,
     backgroundColor: theme.colors.surface,
     borderRadius: theme.radius.xl,
     paddingVertical: theme.spacing.xl,
+  },
+  chordCaption: {
+    fontSize: theme.text.size.sm,
+    fontWeight: theme.text.weight.semibold,
+    color: theme.colors.textMuted,
+    textTransform: 'uppercase',
+    letterSpacing: 1,
   },
   chordLabel: {
     fontSize: theme.text.size.xxl,
@@ -487,14 +630,23 @@ const styles = StyleSheet.create({
     color: theme.colors.textMuted,
     textAlign: 'center',
   },
-  nextButton: {
+  errorText: {
+    color: theme.colors.danger,
+    fontSize: theme.text.size.sm,
+    fontWeight: theme.text.weight.medium,
+    textAlign: 'center',
+  },
+  // Même recette qu'un bouton primaire plein (ex: choiceButton plus haut) —
+  // "Passer" reste un vrai bouton d'action, pas un lien discret : c'est le
+  // filet anti-blocage, il doit être aussi visible que le chemin normal.
+  skipButton: {
     width: '100%',
     alignItems: 'center',
     backgroundColor: theme.colors.primary,
     borderRadius: theme.radius.lg,
     paddingVertical: theme.spacing.md,
   },
-  nextButtonLabel: {
+  skipButtonLabel: {
     fontSize: theme.text.size.lg,
     fontWeight: theme.text.weight.semibold,
     color: '#FFFFFF',

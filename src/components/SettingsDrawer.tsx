@@ -4,6 +4,7 @@ import { Alert, Animated, Pressable, ScrollView, StyleSheet, Text, useWindowDime
 import { theme } from '../theme';
 import { supabase } from '../lib/supabase';
 import { useSettingsDrawer } from '../context/SettingsDrawerContext';
+import { useAuth } from '../context/AuthContext';
 import { navigationRef } from '../navigation/navigationRef';
 import type { AppStackParamList } from '../navigation/AppStack';
 
@@ -81,6 +82,7 @@ const SECTIONS: SettingsSection[] = [
 
 export function SettingsDrawer() {
   const { isOpen, closeDrawer } = useSettingsDrawer();
+  const { isGuest, exitGuestMode } = useAuth(); // TEMPORAIRE (mode invité)
   const { width: windowWidth } = useWindowDimensions();
   const drawerWidth = Math.min(MAX_DRAWER_WIDTH, windowWidth * DRAWER_WIDTH_RATIO);
 
@@ -131,6 +133,11 @@ export function SettingsDrawer() {
   // fait basculer tout seul l'aiguillage racine (App.tsx) vers AuthStack.
   const handleSignOut = async () => {
     closeDrawer();
+    // TEMPORAIRE (mode invité, voir AuthContext) — à retirer avec lui.
+    if (isGuest) {
+      exitGuestMode();
+      return;
+    }
     const { error } = await supabase.auth.signOut();
     if (error) {
       Alert.alert('Erreur', error.message);

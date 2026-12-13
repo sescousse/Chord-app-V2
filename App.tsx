@@ -31,7 +31,7 @@ import { theme } from './src/theme';
 // déconnexion aboutit (onAuthStateChange), ce qui refait juste re-render ce
 // composant avec la bonne branche.
 function RootNavigation() {
-  const { user, isLoading } = useAuth();
+  const { user, isLoading, isGuest } = useAuth();
 
   if (isLoading) {
     return (
@@ -41,7 +41,8 @@ function RootNavigation() {
     );
   }
 
-  return user ? <AppStack /> : <AuthStack />;
+  // `|| isGuest` : TEMPORAIRE (mode invité pour les tests, voir AuthContext).
+  return user || isGuest ? <AppStack /> : <AuthStack />;
 }
 
 export default function App() {

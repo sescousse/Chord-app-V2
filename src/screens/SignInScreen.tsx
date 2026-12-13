@@ -15,12 +15,14 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
 import { theme } from '../theme';
 import { supabase } from '../lib/supabase';
+import { useAuth } from '../context/AuthContext';
 import type { AuthStackParamList } from '../navigation/AuthStack';
 
 type SignInScreenNavigationProp = NativeStackNavigationProp<AuthStackParamList, 'SignIn'>;
 
 export default function SignInScreen() {
   const navigation = useNavigation<SignInScreenNavigationProp>();
+  const { enterGuestMode } = useAuth(); // TEMPORAIRE (mode invité)
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -100,6 +102,12 @@ export default function SignInScreen() {
         <Pressable onPress={() => navigation.navigate('SignUp')}>
           <Text style={styles.linkText}>Pas de compte ? S'inscrire</Text>
         </Pressable>
+
+        {/* TEMPORAIRE — bouton de test sans compte (mode invité, voir
+            AuthContext). À SUPPRIMER avant la mise en production. */}
+        <Pressable style={styles.guestButton} onPress={enterGuestMode}>
+          <Text style={styles.guestButtonLabel}>[TEST] Continuer sans compte</Text>
+        </Pressable>
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -150,6 +158,20 @@ const styles = StyleSheet.create({
     fontSize: theme.text.size.sm,
     fontWeight: theme.text.weight.medium,
     textAlign: 'center',
+  },
+  // TEMPORAIRE (bouton mode invité) — à supprimer avec lui.
+  guestButton: {
+    borderRadius: theme.radius.lg,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: theme.colors.textMuted,
+    paddingVertical: theme.spacing.sm,
+    alignItems: 'center',
+  },
+  guestButtonLabel: {
+    color: theme.colors.textMuted,
+    fontSize: theme.text.size.sm,
+    fontWeight: theme.text.weight.medium,
   },
   linkText: {
     textAlign: 'center',
